@@ -1,0 +1,24 @@
+# Exclude everything
+/*
+
+# Except for default project files
+!/cmake
+!/data
+!/docs
+!/instalador
+!/src
+!.clang-format
+!.gersemirc
+!.gitignore
+!buildspec.json
+!CMakeLists.txt
+!CMakePresets.json
+!LICENSE
+!README.md
+!README.es.md
+
+# (.github queda fuera hasta preparar macOS y Linux)
+
+*.lock.json
+.DS_Store
+/cmake/.CMakeBuildNumber

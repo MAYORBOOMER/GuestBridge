@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="es" class="espera">
+<head>
+<meta charset="utf-8">
+<title>GuestBridge — persona</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  /* Borde de "esta hablando": rodea la imagen (no las franjas negras) o la tarjeta */
+  #subT { color: #b5bac1; font-size: 4.2vmin; text-align: center; max-width: 90%; margin-top: -2.5vmin;
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #subT:empty { display: none; }
+  #borde { position: absolute; box-sizing: border-box; border: 1vmin solid #23a55a; opacity: 0;
+           transition: opacity .15s; pointer-events: none; }
+  #borde.visible { opacity: 1; }
+  /* Sala de espera: no se ve nada, ni el fondo */
+  html.espera, html.espera body { background: transparent !important; }
+  html.espera body * { visibility: hidden !important; }
+  #info { position: absolute; left: 12px; bottom: 10px; color: #fff9; font-size: 16px; text-shadow: 0 0 4px #000; }
+  #lista { position: absolute; inset: 0; color: #fff; padding: 24px; font-size: 20px; display: none; }
+  #lista code { background: #222; padding: 2px 6px; border-radius: 4px; }
+  /* Tarjeta con foto de perfil cuando la persona no tiene cámara */
+  #tarjeta { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center;
+             justify-content: center; gap: 4vmin; background: #2b2d31; }
+  #tarjeta.visible { display: flex; }
+  #foto { width: 42vmin; height: 42vmin; border-radius: 50%; object-fit: cover; background: #1e1f22;
+          box-shadow: 0 0 0 1vmin #1e1f22; }
+  #foto:not([src]) { display: none; }
+  #nombreT { color: #f2f3f5; font-size: 7vmin; font-weight: 700; text-align: center; max-width: 90%;
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<audio id="a" autoplay></audio>
+<div id="tarjeta"><img id="foto" alt=""><div id="nombreT"></div><div id="subT"></div></div>
+<div id="borde"></div>
+<div id="info"></div>
+<div id="lista"></div>
+<script src="clave.js"></script>
+<script>
+// Uso:  persona.html?user=ID_DE_DISCORD   (o persona.html#ID)
+// persona.html?activo=1  -> fuente "Hablante activo": muestra a quien esta hablando (solo imagen)
+// Sin user: muestra la lista de usuarios disponibles.
+const q = new URLSearchParams(location.search);
+const esActivo = q.has('activo');
+const user = esActivo ? 'activo' : q.get('user') || location.hash.slice(1) || null;
+let nombre = q.get('name') || (esActivo ? 'Hablante activo' : user);
+const { puerto = 4466, clave = '' } = window.__DBRIDGE || {};   // clave.js lo escribe el plugin al abrir OBS
+// Idioma de OBS
+const L = (es, en) => (/^es/i.test(navigator.language) ? es : en);
+const viewer = Math.random().toString(36).slice(2, 10);
+const v = document.getElementById('v');
+const a = document.getElementById('a');
+const info = document.getElementById('info');
+const listaEl = document.getElementById('lista');
+const tarjeta = document.getElementById('tarjeta');
+const fotoEl = document.getElementById('foto');
+const nombreT = document.getElementById('nombreT');
+const subT = document.getElementById('subT');
+const bordeEl = document.getElementById('borde');
+let congelado = true, avatar = null, remotoTieneVideo = false, huerfano = 0, quieto = 0, quietoTotal = 0;   // "congelado" = no llegan imagenes (al inicio, tambien)
+// Mostrar la foto solo si de verdad no llegan imagenes (camara apagada, sin camara o congelada ~3 s)
+function actualizarTarjeta() {
+  if (!user) return;
+  if (avatar && fotoEl.dataset.src !== avatar) { fotoEl.src = avatar; fotoEl.dataset.src = avatar; }
+  nombreT.textContent = nombre || '';
+  // Foto si Discord dice que no tiene la camara encendida, o si las imagenes no avanzan
+  const mostrar = congelado || !remotoTieneVideo;
+  tarjeta.classList.toggle('visible', mostrar);
+  info.style.display = mostrar ? 'none' : '';
+  colocarBorde();
+}
+function colocarBorde() {
+  const W = innerWidth, H = innerHeight;
+  let w = W, h = H;
+  if (!tarjeta.classList.contains('visible') && v.videoWidth && v.videoHeight) {
+    const k = Math.min(W / v.videoWidth, H / v.videoHeight);
+    w = v.videoWidth * k; h = v.videoHeight * k;
+  }
+  Object.assign(bordeEl.style, { left: (W - w) / 2 + 'px', top: (H - h) / 2 + 'px', width: w + 'px', height: h + 'px' });
+}
+v.addEventListener('resize', colocarBorde);
+window.addEventListener('resize', colocarBorde);
+
+// Que fuente suena: normalmente la de cada persona; con la mezcla unica, solo "Hablante activo"
+a.muted = true;   // hasta saberlo
+let ultimoAviso = 0;
+if (!user) document.documentElement.classList.remove('espera');
+let enEspera = true, sonarDesde = Date.now() + 3000, ultimoEstado = null;   // en blanco hasta saber si esta persona sale al aire
+function ponerSonido(d) {
+  if (d.mezcla === undefined) return;
+  ultimoEstado = d;
+  // "Hablante activo" queda en blanco si no hay nadie al aire
+  const espera = esActivo ? d.activo === null : !!d.espera?.includes(user);
+  if (espera !== enEspera) { enEspera = espera; sonarDesde = Date.now() + (espera ? 3000 : 0); }
+  document.documentElement.classList.toggle('espera', espera);
+  // En espera no suena, salvo para grabarla (OBS la silencia: se le da un momento para hacerlo)
+  const callar = espera && (!d.grabarEspera || Date.now() < sonarDesde);
+  if (espera && d.grabarEspera && callar) setTimeout(() => ponerSonido(ultimoEstado), 1600);
+  a.muted = callar || !!d.callar || esActivo !== d.mezcla;
+}
+// Sin noticias de Discord (cerrado): mostrar la tarjeta, como siempre
+setTimeout(() => { if (!ultimoAviso) document.documentElement.classList.remove('espera'); }, 3000);
+// ---------- Quien habla ----------
+let lista = [], activoId = null;
+function recibirVoz(d) {
+  ultimoAviso = Date.now();
+  ponerSonido(d);
+  if (d.borde) bordeEl.style.borderColor = d.borde;
+  // En "Hablante activo" no hay borde: ahi siempre esta quien habla
+  bordeEl.classList.toggle('visible', !!d.borde && !esActivo && !!d.hablan?.includes(user));
+  if (esActivo && d.activo !== undefined && d.activo !== activoId) {
+    activoId = d.activo;
+    aplicarPersona(lista.find((x) => x.id === activoId));
+    // Contar desde cero para la persona nueva, y quitar la foto apenas llegue su primera imagen
+    quieto = quietoTotal = 0;
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { congelado = false; quietoTotal = 0; actualizarTarjeta(); });
+  }
+}
+function aplicarPersona(yo) {
+  if (yo?.name) nombre = yo.name;
+  if (yo?.avatar) avatar = yo.avatar;
+  subT.textContent = yo?.sub || '';
+  remotoTieneVideo = !!(yo && yo.video);
+  actualizarTarjeta();
+}
+// Si se cierra Discord mientras alguien habla, que el borde no quede encendido
+setInterval(() => { if (Date.now() - ultimoAviso > 12000) bordeEl.classList.remove('visible'); }, 3000);
+// La imagen y la voz van en reproductores separados: si comparten uno, al reiniciarlo con la camara
+// apagada el navegador se queda esperando una imagen y tampoco reproduce la voz.
+const ms = new MediaStream();    // solo video
+const msVoz = new MediaStream(); // solo audio
+v.srcObject = ms;
+a.srcObject = msVoz;
+const esPantalla = !!user && user.endsWith('-pantalla');
+
+let ws, ready = false, pc = null, conectado = false, reintento = null;
+const estado = (t) => {
+  if (!user) { listaEl.style.display = 'block'; if (!listaEl.dataset.ok) listaEl.innerHTML = `<h2>GuestBridge</h2><p>${t}</p>`; return; }
+  info.textContent = t ? `${nombre} · ${t}` : '';
+};
+
+function enviar(d) {
+  if (!ready) return;
+  // El plugin lo reparte tal cual (tiene que empezar con {"op":5, )
+  ws.send(JSON.stringify({ op: 5, d: { eventType: 'CustomEvent', eventData: { app: 'dbridge', from: 'persona', ...d } } }));
+}
+function conectarOBS() {
+  ws = new WebSocket(`ws://127.0.0.1:${puerto}/control?clave=${clave}`);
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.op === 2) { ready = true; if (user) pedir(); else { estado('Conectado a OBS ✔ — esperando datos de la fuente de Discord…'); enviar({ type: 'list' }); } }
+    else if (m.op === 5 && m.d.eventType === 'CustomEvent') recibir(m.d.eventData);
+  };
+  ws.onclose = () => { ready = false; estado(L('Sin conexión con el plugin GuestBridge', 'Not connected to the GuestBridge plugin')); setTimeout(conectarOBS, 2000); };
+  ws.onerror = () => {};
+}
+function cerrarPC() {
+  if (!pc) return;
+  const viejo = pc; pc = null;
+  viejo.onconnectionstatechange = null; viejo.ontrack = null;   // que no avise nada despues de cerrada
+  try { viejo.close(); } catch (e) {}
+}
+function pedir() {
+  conectado = false;
+  cerrarPC();
+  estado(L('esperando…', 'waiting…'));
+  enviar({ type: 'want', user, viewer });
+  clearTimeout(reintento);
+  reintento = setTimeout(() => { if (!conectado) pedir(); }, 8000);
+}
+const esperarICE = (pc) => new Promise((r) => {
+  if (pc.iceGatheringState === 'complete') return r();
+  pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
+  setTimeout(r, 2000);
+});
+async function recibir(d) {
+  if (!d || d.app !== 'dbridge' || d.from !== 'capture') return;
+  if (d.type === 'users') {
+    if (!user) return mostrarLista(d.list);
+    lista = d.list;
+    recibirVoz(d);
+    const yo = lista.find((x) => x.id === (esActivo ? activoId : user));
+    const visores = esActivo ? d.visoresActivo : yo?.visores;
+    aplicarPersona(yo);
+    // ¿La captura todavia nos tiene conectados? Si no (conexion huerfana), pedir de nuevo
+    if (conectado && Array.isArray(visores) && !visores.includes(viewer)) {
+      if (++huerfano >= 2) { huerfano = 0; pedir(); }
+    } else huerfano = 0;
+    if ((yo || esActivo) && !conectado && !pc) pedir();
+    if (conectado) estado(esActivo ? '' : yo ? (yo.video ? '' : L('sin cámara', 'no camera')) : L('fuera de la llamada (reservado)', 'not in the call (reserved)'));
+    return;
+  }
+  if (d.type === 'voz') return recibirVoz(d);
+  if (d.type === 'offer' && d.viewer === viewer) {
+    if (enEspera || d.silencio) a.muted = true;
+    cerrarPC();
+    const nuevo = new RTCPeerConnection();
+    pc = nuevo;
+    conectado = false;   // la conexion anterior ya no cuenta: si esta no resulta, se vuelve a pedir
+    clearTimeout(reintento);
+    reintento = setTimeout(() => { if (!conectado) pedir(); }, 8000);
+    nuevo.ontrack = (e) => {
+      const [destino, el] = e.track.kind === 'audio' ? [msVoz, a] : [ms, v];
+      destino.getTracks().forEach((t) => destino.removeTrack(t));
+      destino.addTrack(e.track);
+      // Un respiro de 60 ms: los cuadros que llegan muy juntos se muestran espaciados en vez de perderse
+      if (e.track.kind === 'video') try { e.receiver.jitterBufferTarget = 60; } catch (_) {}
+      el.play().catch(() => {});
+    };
+    nuevo.onconnectionstatechange = () => {
+      if (pc !== nuevo) return;   // ya hay otra conexion: ignorar esta
+      if (nuevo.connectionState === 'connected') { conectado = true; estado(''); }
+      if (['failed', 'disconnected', 'closed'].includes(nuevo.connectionState)) { conectado = false; setTimeout(pedir, 2000); }
+    };
+    try {
+      await nuevo.setRemoteDescription({ type: 'offer', sdp: d.sdp });
+      await nuevo.setLocalDescription(await nuevo.createAnswer());
+    } catch (e) { return; }   // la reemplazo otra oferta, o se reintenta sola
+    await esperarICE(nuevo);
+    if (pc !== nuevo) return;
+    enviar({ type: 'answer', viewer, oferta: d.oferta, sdp: nuevo.localDescription.sdp });
+  }
+}
+function mostrarLista(list) {
+  listaEl.style.display = 'block'; listaEl.dataset.ok = '1';
+  listaEl.innerHTML = '<h2>GuestBridge — usuarios en la llamada</h2>' + (list.length
+    ? list.map((u) => `<p><b>${u.name ?? '(sin nombre)'}</b> <code>${u.id}</code> ${u.video ? '🎥' : '·'} ${u.audio ? '🎤' : ''}</p>`).join('')
+    : '<p>Nadie todavía. ¿Entraste a la llamada en la fuente de Discord?</p>');
+}
+// OBS / Chromium pausan el video cuando la fuente no se ve (otra escena, OBS minimizado).
+// Vigilante: si el video deja de avanzar, se vuelve a conectar al stream.
+function reanudar() {   // solo toca la imagen; la voz sigue sonando
+  if (!ms.getVideoTracks().length) return;
+  v.srcObject = null;
+  v.srcObject = ms;
+  v.play().catch(() => {});
+}
+window.addEventListener('obsSourceActiveChanged', reanudar);
+window.addEventListener('obsSourceVisibleChanged', reanudar);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) reanudar(); });
+let ultimoTiempo = -1, ultimaVoz = -1;
+setInterval(() => {
+  const vt = ms.getVideoTracks()[0];
+  const viva = !!vt && vt.readyState === 'live';
+  if (viva && !vt.muted && v.paused) v.play().catch(() => {});
+  // ¿Llegan imagenes? (el tiempo del video avanza y hay tamano)
+  // Una pantalla compartida quieta casi no manda imagenes: ahi basta con que el sonido avance.
+  const vozAvanza = a.currentTime > ultimaVoz;
+  const avanza = viva && v.videoWidth > 0 && (v.currentTime > ultimoTiempo || (esPantalla && vozAvanza));
+  ultimoTiempo = v.currentTime;
+  ultimaVoz = a.currentTime;
+  if (msVoz.getAudioTracks().length && a.paused) a.play().catch(() => {});
+  if (avanza) { quieto = 0; quietoTotal = 0; }
+  else if (!avisado) quieto = quietoTotal = 0;   // no se pidio video: dejar la ultima imagen
+  else {
+    quietoTotal++;
+    // Si la pista esta viva pero el video no avanza, reconectar (anti-congelamiento)
+    if (viva && !vt.muted && ++quieto >= 2) { reanudar(); quieto = 0; }
+  }
+  // Tiene camara en Discord pero aqui no llegan imagenes: reconectar a los 8 s y despues cada minuto
+  // (reconectar corta la voz un instante, asi que no se insiste mas seguido)
+  if (remotoTieneVideo && avisado && (quietoTotal === 8 || (quietoTotal > 8 && quietoTotal % 60 === 0))) pedir();
+  const c = quietoTotal >= 3;   // ~3 s sin imagenes nuevas: mostrar la foto
+  if (c !== congelado) { congelado = c; actualizarTarjeta(); }
+}, 1000);
+// Oculta por mas de 20 s (la fuente esta en otra escena, o apagada): dejar de recibir video. El audio sigue.
+let avisado = true, ocultoDesde = 0;
+if (user) {
+  const revisarVisible = () => {
+    ocultoDesde = document.hidden ? ocultoDesde || Date.now() : 0;
+    const ver = !ocultoDesde || Date.now() - ocultoDesde < 20000;
+    if (ver !== avisado && conectado) {
+      avisado = ver; enviar({ type: 'visible', viewer, ver });
+      if (ver) { quieto = quietoTotal = 0; if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => { congelado = false; quietoTotal = 0; actualizarTarjeta(); }); }
+    }
+    if (!conectado) avisado = true;   // cada conexion nueva parte con video
+  };
+  document.addEventListener('visibilitychange', revisarVisible);
+  setInterval(revisarVisible, 2000);
+}
+// ---------- Atraso de la voz y diagnostico ----------
+// Si esta pagina se congela un momento, al volver la imagen se pone al dia pero la voz queda atrasada
+// (~1 s) y Chrome no la recupera. Se detecta y se reconecta, que la deja al dia.
+let voz0 = null, atrasos = 0, ultimaReconexion = -1e6, descansoVoz = 20000;
+let video0 = null, dibujados = 0, mejorFps = 0, malos = 0, buenos = 0, ultimoLog = 0, ultimaVuelta = performance.now(), pausa = 0;
+const contarDibujo = () => { dibujados++; v.requestVideoFrameCallback(contarDibujo); };
+if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(contarDibujo);
+setInterval(() => { const t = performance.now(); pausa = Math.max(pausa, t - ultimaVuelta - 250); ultimaVuelta = t; }, 250);
+function diag(texto) {
+  if (!ready) return;
+  ws.send(JSON.stringify({ op: 6, d: { requestType: 'CallVendorRequest', requestId: viewer + Date.now(),
+    requestData: { vendorName: 'guestbridge', requestType: 'diag', requestData: { texto: `${nombre}: ${texto}` } } } }));
+}
+setInterval(async () => {
+  const actual = pc;
+  if (!actual || !conectado) { voz0 = video0 = null; return; }
+  let ra = null, rv = null;
+  try { (await actual.getStats()).forEach((x) => { if (x.type === 'inbound-rtp') { if (x.kind === 'audio') ra = x; else rv = x; } }); } catch (e) { return; }
+  if (pc !== actual) return;
+  const t = performance.now();
+  let atraso = 0;
+  if (ra && voz0 && ra.jitterBufferEmittedCount > voz0.n)
+    atraso = 1000 * (ra.jitterBufferDelay - voz0.d) / (ra.jitterBufferEmittedCount - voz0.n);
+  voz0 = ra ? { d: ra.jitterBufferDelay, n: ra.jitterBufferEmittedCount } : null;
+  atrasos = atraso > 180 ? atrasos + 1 : 0;
+  if (atrasos >= 3 && t - ultimaReconexion > descansoVoz) {
+    diag(`voz atrasada ${Math.round(atraso)} ms: reconectando para ponerla al dia`);
+    // Si vuelve a pasar pronto, insistir cada vez menos (reconectar corta la voz un instante)
+    descansoVoz = t - ultimaReconexion < 120000 ? Math.min(descansoVoz * 2, 300000) : 20000;
+    atrasos = 0; ultimaReconexion = t; voz0 = video0 = null;
+    pedir();
+    return;
+  }
+  // ¿El video va fluido? Cuadros por segundo que llegan y que se dibujan
+  const antes = video0, dib = dibujados, p = Math.round(pausa);
+  video0 = rv ? { n: rv.framesDecoded, t } : null;
+  dibujados = 0; pausa = 0;
+  if (!antes || !rv || !remotoTieneVideo || document.hidden) { malos = buenos = 0; return; }
+  const s = (t - antes.t) / 1000, llegan = (rv.framesDecoded - antes.n) / s, dibuja = dib / s;
+  // (despues de una pausa llegan todos juntos: eso no cuenta como lo normal)
+  if (p < 100 && llegan < 65) mejorFps = Math.max(llegan, mejorFps * 0.995);
+  // (una pantalla compartida quieta manda pocos cuadros: es normal)
+  const mal = mejorFps > 12 && ((!esPantalla && llegan < 14 && llegan < mejorFps * 0.7) || (dibuja < 10 && dibuja < llegan * 0.75) || p > 400);
+  if (mal) { malos++; buenos = 0; } else buenos++;
+  if (malos >= 2 && mal && t - ultimoLog > 15000) {
+    ultimoLog = t;
+    diag(`POCO FLUIDO: llegan ${llegan.toFixed(0)} fps (lo normal ${mejorFps.toFixed(0)}), se dibujan ${dibuja.toFixed(0)}, pausa mas larga ${p} ms, voz ${Math.round(atraso)} ms, ${v.videoWidth}x${v.videoHeight}`);
+    enviar({ type: 'lento', viewer });
+  }
+  if (buenos >= 5 && malos >= 2) { malos = 0; diag(`fluido otra vez: ${llegan.toFixed(0)} fps`); }
+  else if (buenos >= 5) malos = 0;
+}, 1000);
+window.addEventListener('beforeunload', () => enviar({ type: 'bye', viewer }));
+actualizarTarjeta();
+estado(L('Conectando a OBS…', 'Connecting to OBS…'));
+conectarOBS();
+</script>
+</body>
+</html>

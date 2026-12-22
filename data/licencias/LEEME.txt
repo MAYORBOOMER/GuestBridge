@@ -1,0 +1,4 @@
+El codificador MP3 incluido es "shine" (https://github.com/toots/shine), licencia LGPL-2 (ver shine-LGPL-2.txt).
+Su codigo fuente esta en src/shine del proyecto GuestBridge.
+
+La salida OMT usa libomt y libvmx, de Open Media Transport (https://github.com/openmediatransport), licencia MIT (ver OpenMediaTransport-MIT.txt).
