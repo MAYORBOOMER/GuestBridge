@@ -42,7 +42,7 @@ You need 64-bit Windows and OBS Studio 31.1 or later.
 2. Run it. The installer is not digitally signed, so Windows may show a warning: *More info → Run anyway*.
 3. Open OBS. The **GuestBridge** panel appears. If it doesn't, enable it in the **Docks** menu.
 
-For a portable copy of OBS, use the ZIP file. The steps are inside it.
+If you use a portable copy of OBS, choose **Portable OBS** in the installer and select its folder. There is also a ZIP file, if you prefer to copy the files yourself.
 
 ## First steps
 

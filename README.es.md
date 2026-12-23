@@ -42,7 +42,7 @@ Necesitas Windows de 64 bits y OBS Studio 31.1 o posterior.
 2. Ábrelo. El instalador no tiene firma digital, así que Windows puede avisar: *Más información → Ejecutar de todas formas*.
 3. Abre OBS. El panel **GuestBridge** aparece solo. Si no, actívalo en el menú **Paneles**.
 
-Para un OBS portable usa el archivo ZIP. Trae los pasos adentro.
+Si usas un OBS portable, elige **OBS portable** en el instalador y selecciona su carpeta. También hay un ZIP, por si prefieres copiar los archivos a mano.
 
 ## Primeros pasos
 
